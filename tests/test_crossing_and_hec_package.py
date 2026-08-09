@@ -32,7 +32,12 @@ class _ArcPy:
         self.outputs = set(); self.management = _Management(self); self.analysis = _Analysis(self); self.conversion = _Conversion()
     def Exists(self, value): return value in {"roads", "drainage", "bridges", "culverts", "terrain", "streams"} or value in self.outputs
     def Describe(self, value):
-        return types.SimpleNamespace(spatialReference=types.SimpleNamespace(exportToString=lambda: "SYNTHETIC_WKT"))
+        return types.SimpleNamespace(
+            dataType="RasterDataset" if value == "terrain" else "FeatureClass",
+            spatialReference=types.SimpleNamespace(
+                name="Synthetic Projected CRS", exportToString=lambda: "SYNTHETIC_WKT"
+            ),
+        )
 
 
 def _project(root):
@@ -68,6 +73,23 @@ class CrossingAndHecTests(unittest.TestCase):
             self.assertIn("not invented", result.review_notes)
             json_path, csv_path = generate_qa_package(root)
             self.assertTrue(json_path.is_file()); self.assertTrue(csv_path.is_file())
+
+    def test_hec_vector_export_skips_raster_dataset_defensively(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "site"; _project(root); adapter = _ArcPy()
+            adapter.outputs.add("unexpected_raster")
+            original_describe = adapter.Describe
+            adapter.Describe = lambda value: (
+                types.SimpleNamespace(dataType="RasterDataset")
+                if value == "unexpected_raster" else original_describe(value)
+            )
+
+            result = build_hec_ras_review_package(
+                root, "terrain", adapter, {"land_cover": "unexpected_raster"}
+            )
+
+            self.assertIn("land_cover", result.missing_optional_inputs)
+            self.assertNotIn("land_cover", result.copied_layers)
 
 
 if __name__ == "__main__": unittest.main()

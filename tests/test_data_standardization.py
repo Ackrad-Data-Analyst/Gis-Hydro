@@ -42,6 +42,20 @@ class _MixedCrsArcPy(_ArcPy):
         return super().Describe(value)
 
 
+class _UnknownInputCrsArcPy(_ArcPy):
+    def Describe(self, value):
+        description = super().Describe(value)
+        if value == "vector":
+            description.spatialReference = types.SimpleNamespace(name="Unknown")
+        return description
+
+
+class _ProjectionFailureArcPy(_ArcPy):
+    def __init__(self):
+        super().__init__()
+        self.management.Project = lambda *args: (_ for _ in ()).throw(RuntimeError("synthetic Project failure"))
+
+
 def _project(root):
     gdb = root / "gis" / "site_hydrology.gdb"; gdb.mkdir(parents=True)
     qa = root / "qa_qc"; qa.mkdir()
@@ -76,6 +90,14 @@ class DataStandardizationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "known target"):
                 validate_standardize_data(root, types.SimpleNamespace(name="Unknown"), _ArcPy())
 
+    def test_geographic_target_crs_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "site"; _project(root)
+            with self.assertRaisesRegex(ValueError, "projected target"):
+                validate_standardize_data(
+                    root, types.SimpleNamespace(name="WGS 84", type="Geographic"), _ArcPy()
+                )
+
     def test_coverage_uses_projected_output_extent_not_native_coordinates(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp) / "site"; _project(root)
@@ -83,6 +105,34 @@ class DataStandardizationTests(unittest.TestCase):
                 root, types.SimpleNamespace(name="Approved Project CRS"), _MixedCrsArcPy()
             )
             self.assertTrue(all(result.extent_coverage_percent == 100.0 for result in results))
+
+    def test_undefined_input_crs_fails_safely_without_projection(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "site"; _project(root); adapter = _UnknownInputCrsArcPy()
+
+            results = validate_standardize_data(
+                root, types.SimpleNamespace(name="Approved Project CRS"), adapter
+            )
+
+            self.assertEqual(results[0].status, "FAIL")
+            self.assertIsNone(results[0].standardized_dataset)
+            self.assertIn("coordinate system is undefined", results[0].notes)
+            self.assertNotIn(str(root / "gis" / "site_hydrology.gdb" / "std_Roads"), adapter.outputs)
+            self.assertEqual(results[1].status, "REVIEW")
+
+    def test_projection_tool_error_is_recorded_and_other_datasets_continue(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "site"; _project(root)
+
+            results = validate_standardize_data(
+                root, types.SimpleNamespace(name="Approved Project CRS", type="Projected"),
+                _ProjectionFailureArcPy(),
+            )
+
+            self.assertEqual(results[0].status, "FAIL")
+            self.assertIn("synthetic Project failure", results[0].notes)
+            self.assertEqual(results[1].status, "REVIEW")
+            self.assertTrue((root / "qa_qc" / "data_standardization_report.json").is_file())
 
 
 if __name__ == "__main__":

@@ -75,6 +75,12 @@ def validate_standardize_data(project_root: Path, target_crs: Any, arcpy_adapter
     target_name = str(getattr(target_crs, "name", target_crs))
     if not target_name or target_name == "Unknown":
         raise ValueError("A known target coordinate system is required")
+    target_type = str(getattr(target_crs, "type", "")).strip()
+    if target_type and target_type.lower() != "projected":
+        raise ValueError(
+            "A projected target coordinate system is required; geographic and unknown "
+            "coordinate systems are not valid for distance/area screening"
+        )
 
     acquisitions = json.loads(_latest_acquisition_manifest(root).read_text(encoding="utf-8"))
     results: list[StandardizationResult] = []
@@ -92,6 +98,17 @@ def validate_standardize_data(project_root: Path, target_crs: Any, arcpy_adapter
         description = arcpy_adapter.Describe(input_dataset)
         data_type = str(getattr(description, "dataType", "Unknown"))
         source_crs = str(getattr(getattr(description, "spatialReference", None), "name", "Unknown"))
+        if not source_crs.strip() or source_crs.lower() == "unknown":
+            results.append(StandardizationResult(
+                source_name, input_dataset, None, data_type, None, None, None, None, None,
+                source_crs or "Unknown", target_name, None,
+                record.get("query_parameters", {}).get("resampling"),
+                datetime.now(timezone.utc).isoformat(), "FAIL",
+                ("Input coordinate system is undefined. Projection was not attempted because "
+                 "assigning a coordinate system without authoritative source metadata is unsafe; "
+                 "REVIEW REQUIRED."),
+            ))
+            continue
         output = str(geodatabase / f"std_{_safe_name(source_name)}")
         if arcpy_adapter.Exists(output):
             raise FileExistsError(f"Standardized dataset exists and will not be overwritten: {output}")
@@ -104,10 +121,21 @@ def validate_standardize_data(project_root: Path, target_crs: Any, arcpy_adapter
         cell_height = float(getattr(description, "meanCellHeight", 0)) or None if is_raster else None
         resampling = record.get("query_parameters", {}).get("resampling") or "NEAREST"
 
-        if is_raster:
-            arcpy_adapter.management.ProjectRaster(input_dataset, output, target_crs, resampling)
-        else:
-            arcpy_adapter.management.Project(input_dataset, output, target_crs)
+        try:
+            if is_raster:
+                arcpy_adapter.management.ProjectRaster(input_dataset, output, target_crs, resampling)
+            else:
+                arcpy_adapter.management.Project(input_dataset, output, target_crs)
+        except Exception as error:
+            results.append(StandardizationResult(
+                source_name, input_dataset, None, data_type, feature_count, rows, columns,
+                cell_width, cell_height, source_crs, target_name, None, resampling,
+                datetime.now(timezone.utc).isoformat(), "FAIL",
+                (f"Projection failed without changing the input dataset: {error}. "
+                 "Review source CRS, datum transformation, output state, and ArcGIS messages; "
+                 "REVIEW REQUIRED."),
+            ))
+            continue
         # The standardized output and imported boundary now share the selected target CRS.
         # Comparing native input coordinates with target-CRS boundary coordinates can
         # produce meaningless overlap values.

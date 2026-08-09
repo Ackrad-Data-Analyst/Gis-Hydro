@@ -37,6 +37,14 @@ def build_hec_ras_review_package(
 ) -> HecRasPackageResult:
     """Export supplied candidates and provenance; never create final model geometry."""
     if not arcpy_adapter.Exists(terrain): raise ValueError(f"Terrain is missing: {terrain}")
+    description = arcpy_adapter.Describe(terrain)
+    spatial_reference = getattr(description, "spatialReference", None)
+    spatial_reference_name = str(getattr(spatial_reference, "name", "")).strip()
+    if not spatial_reference_name or spatial_reference_name.lower() == "unknown":
+        raise ValueError(
+            "Terrain coordinate system is undefined; HEC-RAS review packaging stopped. "
+            "REVIEW REQUIRED."
+        )
     root = project_root.expanduser().resolve()
     package = root / "hec_ras_inputs" / "preliminary_review_package"
     if package.exists(): raise FileExistsError(f"HEC-RAS review package exists: {package}")
@@ -45,9 +53,8 @@ def build_hec_ras_review_package(
 
     terrain_output = package / "terrain" / "preliminary_terrain.tif"
     arcpy_adapter.management.CopyRaster(terrain, str(terrain_output))
-    description = arcpy_adapter.Describe(terrain)
     projection_file = package / "terrain" / "projection.prj"
-    projection_file.write_text(description.spatialReference.exportToString(), encoding="utf-8")
+    projection_file.write_text(spatial_reference.exportToString(), encoding="utf-8")
 
     copied, missing = {}, []
     for name, dataset in layers.items():
@@ -55,6 +62,10 @@ def build_hec_ras_review_package(
             missing.append(name); continue
         if not arcpy_adapter.Exists(dataset):
             missing.append(name); continue
+        data_type = str(getattr(arcpy_adapter.Describe(dataset), "dataType", "")).lower()
+        if data_type and "feature" not in data_type:
+            missing.append(name)
+            continue
         output = package / "vectors" / f"{name}.geojson"
         arcpy_adapter.conversion.FeaturesToJSON(dataset, str(output), "FORMATTED", "NO_Z_VALUES", "NO_M_VALUES", "GEOJSON")
         copied[name] = str(output)

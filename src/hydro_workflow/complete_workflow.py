@@ -152,14 +152,31 @@ def run_complete_workflow(
             }, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
         )
-    response_units = None
+    response_failure = ""
     if land_cover_source_name and soil_group_source_name:
         land_cover_dataset = by_name.get(land_cover_source_name)
         soil_group_dataset = by_name.get(soil_group_source_name)
         if land_cover_dataset and soil_group_dataset:
-            response_units = combine_land_cover_soils(
-                root, land_cover_dataset, soil_group_dataset, arcpy_adapter
-            ).combined_raster
+            try:
+                combine_land_cover_soils(
+                    root, land_cover_dataset, soil_group_dataset, arcpy_adapter
+                )
+            except Exception as error:
+                response_failure = " ".join(str(error).split())[:500]
+                (root / "qa_qc" / "hydrologic_response_report.json").write_text(
+                    json.dumps({
+                        "status": "FAIL",
+                        "land_cover": land_cover_dataset,
+                        "soil_groups": soil_group_dataset,
+                        "combined_raster": None,
+                        "processed_at": datetime.now(timezone.utc).isoformat(),
+                        "review_notes": (
+                            "REVIEW REQUIRED: optional hydrologic response-unit processing "
+                            f"was skipped: {response_failure}"
+                        ),
+                    }, indent=2, sort_keys=True) + "\n",
+                    encoding="utf-8",
+                )
     hec = build_hec_ras_review_package(
         root, terrain.filled_dem or by_name[dem_source_name], arcpy_adapter,
         {
@@ -168,7 +185,6 @@ def run_complete_workflow(
             "flow_paths": terrain.drainage_paths,
             "cross_sections": None,
             "crossings": crossings_output,
-            "land_cover": response_units or (by_name.get(land_cover_source_name) if land_cover_source_name else None),
         },
     )
     qa_json, _ = generate_qa_package(root)
@@ -185,6 +201,11 @@ def run_complete_workflow(
         " Optional sources unavailable and recorded for follow-up: " + optional_details + "."
         if optional_failures else ""
     )
+    if response_failure:
+        optional_note += (
+            " Optional hydrologic response units were not created: "
+            + response_failure + "."
+        )
     result = CompleteWorkflowResult(
         str(root), boundary_result.imported_boundary, len(acquired), len(standardized),
         str(root / "qa_qc" / "terrain_hydrology_report.json"),

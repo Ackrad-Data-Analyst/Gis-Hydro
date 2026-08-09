@@ -139,6 +139,14 @@ class RunCompleteSiteWorkflow:
                 parameters[8].filter.list = feature_names
         parameters[13].enabled = not use_map
     def updateMessages(self, parameters):
+        project_name = (parameters[0].valueAsText or "").strip()
+        projects_root = parameters[1].valueAsText
+        parent_name = Path(str(projects_root).replace("\\", "/")).name if projects_root else ""
+        if project_name and parent_name.lower() == project_name.lower():
+            parameters[1].setErrorMessage(
+                "Choose the parent folder above the named project. For project 'Cygnus', "
+                "use a parent such as C:\\Site_Hydrology\\Projects, not a folder already named Cygnus."
+            )
         source_text = parameters[2].valueAsText
         if source_text and Path(source_text).is_file():
             try:
@@ -147,11 +155,27 @@ class RunCompleteSiteWorkflow:
                     parameters[3].setErrorMessage("Choose the project boundary polygon; ROW/corridor polygons are not the site boundary.")
             except ValueError as exc:
                 parameters[2].setErrorMessage(str(exc))
+        target_crs = parameters[4].value
+        target_type = str(getattr(target_crs, "type", "")).strip() if target_crs else ""
+        if target_type and target_type.lower() != "projected":
+            parameters[4].setErrorMessage(
+                "Select an engineer/GIS-approved projected coordinate system; geographic "
+                "coordinate systems are not valid for distance/area screening. REVIEW REQUIRED."
+            )
+        threshold = parameters[11].value
+        if threshold is not None and int(threshold) <= 0:
+            parameters[11].setErrorMessage(
+                "Stream threshold must be a positive engineer-reviewed number of contributing cells."
+            )
         if parameters[6].valueAsText == "Existing Map Layers":
             if not parameters[7].valueAsText:
                 parameters[7].setErrorMessage("Select the approved DEM layer from the current map.")
             if not parameters[8].valueAsText:
                 parameters[8].setErrorMessage("Select the approved road layer from the current map.")
+        else:
+            catalog_text = parameters[13].valueAsText
+            if not catalog_text or not Path(catalog_text).is_file():
+                parameters[13].setErrorMessage("Select the included authoritative source catalog file.")
     def execute(self, parameters, messages):
         run_complete_workflow = _load_complete_workflow_runner()
         use_map = parameters[6].valueAsText == "Existing Map Layers"

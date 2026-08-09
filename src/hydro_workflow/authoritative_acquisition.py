@@ -73,6 +73,12 @@ def _describe_output(arcpy_adapter: Any, output: str) -> tuple[str | None, str |
     return crs, resolution
 
 
+def _known_spatial_reference(description: Any) -> Any | None:
+    spatial_reference = getattr(description, "spatialReference", None)
+    name = str(getattr(spatial_reference, "name", "")).strip()
+    return spatial_reference if name and name.lower() != "unknown" else None
+
+
 def _existing_success(source_folder: Path, arcpy_adapter: Any) -> AcquisitionResult | None:
     """Return a completed acquisition without replacing its immutable source file."""
     record_path = source_folder / "acquisition_record.json"
@@ -159,12 +165,18 @@ def acquire_catalog_sources(
                 original_output = source_folder / f"{safe_name}.tif"
                 extent = arcpy_adapter.Describe(boundary).extent
                 rectangle = f"{extent.XMin} {extent.YMin} {extent.XMax} {extent.YMax}"
-                raster_input = source["rest_url"]
                 configured_filter = source.get("filter", "").strip()
-                if configured_filter:
-                    raster_input = f"{safe_name}_filtered_image"
-                    arcpy_adapter.management.MakeImageServerLayer(
-                        source["rest_url"], raster_input, where_clause=configured_filter
+                raster_input = f"{safe_name}_image"
+                arcpy_adapter.management.MakeImageServerLayer(
+                    source["rest_url"], raster_input,
+                    where_clause=configured_filter or None,
+                )
+                service_spatial_reference = _known_spatial_reference(
+                    arcpy_adapter.Describe(raster_input)
+                )
+                if service_spatial_reference is None:
+                    raise RuntimeError(
+                        f"Image service has no defined coordinate system: {source['rest_url']}"
                     )
                 arcpy_adapter.management.Clip(
                     raster_input, rectangle, str(original_output), boundary,
@@ -174,6 +186,10 @@ def acquire_catalog_sources(
                 if arcpy_adapter.Exists(working_output):
                     raise FileExistsError(f"Working raster exists: {working_output}")
                 arcpy_adapter.management.CopyRaster(str(original_output), working_output)
+                if _known_spatial_reference(arcpy_adapter.Describe(working_output)) is None:
+                    arcpy_adapter.management.DefineProjection(
+                        working_output, service_spatial_reference
+                    )
             else:
                 raise ValueError(f"Unsupported configured operation: {source['operation']}")
 
@@ -236,6 +252,12 @@ def stage_existing_map_sources(
         description = arcpy_adapter.Describe(dataset)
         data_type = str(getattr(description, "dataType", ""))
         if "raster" in data_type.lower():
+            source_spatial_reference = _known_spatial_reference(description)
+            if source_spatial_reference is None:
+                raise ValueError(
+                    f"Selected raster has no defined coordinate system: {dataset}. "
+                    "Assigning one by assumption is unsafe; REVIEW REQUIRED."
+                )
             working_root = root / "data" / "working"
             working_root.mkdir(parents=True, exist_ok=True)
             clipped_snapshot = working_root / f"{safe_name}_map_clip.tif"
@@ -248,6 +270,8 @@ def stage_existing_map_sources(
                 "", "ClippingGeometry", "NO_MAINTAIN_EXTENT",
             )
             arcpy_adapter.management.CopyRaster(str(clipped_snapshot), output)
+            if _known_spatial_reference(arcpy_adapter.Describe(output)) is None:
+                arcpy_adapter.management.DefineProjection(output, source_spatial_reference)
         else:
             arcpy_adapter.analysis.Clip(dataset, boundary, output)
         crs, resolution = _describe_output(arcpy_adapter, output)

@@ -14,8 +14,11 @@ class _Management:
         self.owner.layers.add(name); self.owner.image_filters[name] = where_clause
     def SelectLayerByLocation(self, *args, **kwargs): return None
     def Clip(self, url, rectangle, output, *args):
+        self.owner.raster_clip_inputs.append(url)
         Path(output).write_bytes(b"synthetic raster")
     def CopyRaster(self, source, output): self.owner.outputs.add(output)
+    def DefineProjection(self, dataset, spatial_reference):
+        self.owner.defined_projections[dataset] = spatial_reference
 
 
 class _Conversion:
@@ -32,6 +35,8 @@ class _Analysis:
 class _ArcPy:
     def __init__(self):
         self.layers, self.outputs, self.image_filters = set(), set(), {}
+        self.raster_clip_inputs = []
+        self.defined_projections = {}
         self.management, self.conversion, self.analysis = _Management(self), _Conversion(self), _Analysis(self)
     def Exists(self, value): return value == "boundary" or value in self.layers or value in self.outputs
     def Describe(self, value):
@@ -83,7 +88,49 @@ class AuthoritativeAcquisitionTests(unittest.TestCase):
             source = _source("Annual_Land_Cover", "extract")
             source["filter"] = "Year=2024"
             acquire_catalog_sources(root, [source], adapter)
-            self.assertEqual(adapter.image_filters["Annual_Land_Cover_filtered_image"], "Year=2024")
+            self.assertEqual(adapter.image_filters["Annual_Land_Cover_image"], "Year=2024")
+
+    def test_unfiltered_image_service_is_layered_before_raster_clip(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "site"; _project(root); adapter = _ArcPy()
+            source = _source("USGS_3DEP_DEM", "extract")
+            source["filter"] = ""
+
+            result = acquire_catalog_sources(root, [source], adapter)[0]
+
+            self.assertEqual(result.status, "REVIEW")
+            self.assertEqual(adapter.image_filters["USGS_3DEP_DEM_image"], None)
+            self.assertEqual(adapter.raster_clip_inputs, ["USGS_3DEP_DEM_image"])
+            self.assertNotIn(source["rest_url"], adapter.raster_clip_inputs)
+
+    def test_clipped_raster_inherits_authoritative_image_service_crs_when_missing(self):
+        class UndefinedClipCrsArcPy(_ArcPy):
+            def Describe(self, value):
+                if value == "USGS_3DEP_DEM_image":
+                    return types.SimpleNamespace(
+                        spatialReference=types.SimpleNamespace(name="Authoritative Service CRS")
+                    )
+                if (
+                    "USGS_3DEP_DEM" in str(value)
+                    and value != "USGS_3DEP_DEM_image"
+                    and str(value) not in self.defined_projections
+                ):
+                    return types.SimpleNamespace(
+                        spatialReference=types.SimpleNamespace(name="Unknown")
+                    )
+                return super().Describe(value)
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "site"; _project(root); adapter = UndefinedClipCrsArcPy()
+
+            result = acquire_catalog_sources(
+                root, [_source("USGS_3DEP_DEM", "extract")], adapter
+            )[0]
+
+            self.assertEqual(result.status, "REVIEW")
+            defined_dataset, defined_crs = next(iter(adapter.defined_projections.items()))
+            self.assertTrue(defined_dataset.endswith("site_hydrology.gdb/USGS_3DEP_DEM"))
+            self.assertEqual(defined_crs.name, "Authoritative Service CRS")
 
     def test_existing_success_is_reused_without_overwrite(self):
         with tempfile.TemporaryDirectory() as temp:

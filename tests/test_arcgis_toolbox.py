@@ -18,6 +18,9 @@ class _Parameter:
     def valueAsText(self):
         return str(self.value) if self.value is not None else None
 
+    def setErrorMessage(self, message):
+        self.error_message = message
+
 
 class ArcGISToolboxTests(unittest.TestCase):
     def test_complete_workflow_runner_reloads_arcgis_cached_module(self):
@@ -196,6 +199,27 @@ class ArcGISToolboxTests(unittest.TestCase):
         self.assertEqual(parameters[8].datatype, "GPString")
         self.assertEqual(parameters[9].datatype, "GPString")
         self.assertEqual(parameters[10].datatype, "GPString")
+
+    def test_automated_workflow_rejects_nested_project_folder_and_geographic_crs(self):
+        fake_arcpy = types.SimpleNamespace(Parameter=_Parameter)
+        toolbox_path = Path(__file__).parents[1] / "toolboxes" / "site_hydrology_workflow.pyt"
+        loader = importlib.machinery.SourceFileLoader("site_hydrology_toolbox_validation_test", str(toolbox_path))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        module = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {"arcpy": fake_arcpy}):
+            loader.exec_module(module)
+
+        tool = module.RunCompleteSiteWorkflow()
+        parameters = tool.getParameterInfo()
+        parameters[0].value = "Cygnus"
+        parameters[1].value = r"C:\Site_Hydrology\Projects\Cygnus"
+        parameters[4].value = types.SimpleNamespace(name="WGS 84", type="Geographic")
+        parameters[11].value = 0
+        tool.updateMessages(parameters)
+
+        self.assertIn("parent folder", parameters[1].error_message)
+        self.assertIn("projected coordinate system", parameters[4].error_message)
+        self.assertIn("positive", parameters[11].error_message)
 
 
 if __name__ == "__main__":
